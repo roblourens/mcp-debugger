@@ -184,6 +184,55 @@ describe('JsDebugAdapterPolicy', () => {
       expect(sendDapRequest.mock.calls.some(([cmd]) => cmd === 'launch')).toBe(true);
     });
 
+    it('normalizes legacy Chrome configs for js-debug', async () => {
+      vi.useFakeTimers();
+      const events = new EventEmitter();
+      const sendDapRequest = vi.fn().mockResolvedValue({});
+
+      const proxyManager = Object.assign(events, {
+        isRunning: () => true,
+        sendDapRequest,
+        removeListener: events.removeListener.bind(events)
+      });
+
+      const context: Parameters<typeof JsDebugAdapterPolicy.performHandshake>[0] = {
+        proxyManager,
+        sessionId: 'session-chrome',
+        dapLaunchArgs: {},
+        scriptPath: '/workspace/app.js',
+        scriptArgs: [],
+        breakpoints: new Map(),
+        launchConfig: {
+          type: 'chrome',
+          request: 'launch',
+          runtimeExecutable: '/repo/scripts/code.sh'
+        }
+      };
+
+      const handshakePromise = JsDebugAdapterPolicy.performHandshake(context);
+      await Promise.resolve();
+      events.emit('dap-event', { event: 'initialized' });
+      await vi.advanceTimersByTimeAsync(0);
+      await handshakePromise;
+      vi.useRealTimers();
+
+      expect(sendDapRequest).toHaveBeenCalledWith(
+        'initialize',
+        expect.objectContaining({ adapterID: 'pwa-chrome' })
+      );
+      expect(sendDapRequest).toHaveBeenCalledWith(
+        'launch',
+        expect.objectContaining({ type: 'pwa-chrome' })
+      );
+
+      const launchCall = sendDapRequest.mock.calls.find(([command]) => command === 'launch');
+      expect(launchCall?.[1]).not.toHaveProperty('program');
+      expect(launchCall?.[1]).not.toHaveProperty('justMyCode');
+      expect(launchCall?.[1]).not.toHaveProperty('console');
+      expect(launchCall?.[1]).not.toHaveProperty('outputCapture');
+      expect(launchCall?.[1]).not.toHaveProperty('smartStep');
+    });
+
     it('uses attach flow when attach port provided', async () => {
       vi.useFakeTimers();
       const events = new EventEmitter();

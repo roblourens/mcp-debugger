@@ -308,6 +308,7 @@ export interface GenericLaunchConfig {
   cwd?: string;
   args?: string[];
   // Common debug configuration options
+  [key: string]: unknown;
 }
 
 /**

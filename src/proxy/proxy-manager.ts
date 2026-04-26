@@ -359,6 +359,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
       try {
         await barrier.waitUntilReady();
+        this.markAdapterConfigured();
         return {} as T;
       } finally {
         this.clearActiveLaunchBarrier(barrier);
@@ -925,15 +926,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         break;
       
       case 'adapter_configured_and_launched':
-        this.logger.info(`[ProxyManager] Adapter configured and launched`);
-        this.adapterConfigured = true;
-        this.emit('adapter-configured');
-        if (!this.isInitialized) {
-          this.isInitialized = true;
-          this.emit('initialized');
-        }
+        this.markAdapterConfigured();
         break;
-      
+
       case 'adapter_connected':
         // Adapter transport is up; allow client to proceed with DAP handshake.
         this.logger.info(`[ProxyManager] Adapter transport connected. Marking initialized to unblock client handshake.`);
@@ -952,6 +947,20 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           this.emit('exit', message.code ?? 1, message.signal || undefined);
         }
         break;
+    }
+  }
+
+  private markAdapterConfigured(): void {
+    if (this.adapterConfigured) {
+      return;
+    }
+
+    this.logger.info(`[ProxyManager] Adapter configured and launched`);
+    this.adapterConfigured = true;
+    this.emit('adapter-configured');
+    if (!this.isInitialized) {
+      this.isInitialized = true;
+      this.emit('initialized');
     }
   }
 

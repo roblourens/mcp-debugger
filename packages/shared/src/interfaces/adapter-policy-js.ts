@@ -10,6 +10,37 @@ import { SessionState } from '@debugmcp/shared';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 
+function getJsDebugAdapterId(...configs: Array<Record<string, unknown> | undefined>): string {
+  for (const config of configs) {
+    const type = typeof config?.type === 'string' ? config.type : undefined;
+    if (!type) {
+      continue;
+    }
+
+    return normalizeJsDebugType(type);
+  }
+
+  return 'pwa-node';
+}
+
+function normalizeJsDebugType(type: string): string {
+  switch (type.toLowerCase()) {
+    case 'chrome':
+      return 'pwa-chrome';
+    case 'msedge':
+      return 'pwa-msedge';
+    case 'node':
+    case 'javascript':
+      return 'pwa-node';
+    default:
+      return type;
+  }
+}
+
+function isBrowserDebugType(type: string): boolean {
+  return type === 'pwa-chrome' || type === 'pwa-msedge' || type === 'pwa-editor-browser';
+}
+
 /**
  * JavaScript-specific adapter state
  */
@@ -25,7 +56,7 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
   childSessionStrategy: 'launchWithPendingTarget',
   shouldDeferParentConfigDone: () => true,
   buildChildStartArgs: (pendingId: string, parentConfig: Record<string, unknown>) => {
-    const type = typeof parentConfig?.type === 'string' ? (parentConfig.type as string) : 'pwa-node';
+    const type = getJsDebugAdapterId(parentConfig);
     return {
       command: 'attach',
       args: {
@@ -206,9 +237,13 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
     // 1) initialize with supportsStartDebuggingRequest
     try {
       console.info(`[JsDebugAdapterPolicy] [JS] Sending 'initialize' request`);
+      const adapterID = getJsDebugAdapterId(
+        launchConfig as Record<string, unknown> | undefined,
+        dapLaunchArgs as Record<string, unknown> | undefined
+      );
       await pm.sendDapRequest('initialize', {
         clientID: 'mcp',
-        adapterID: 'javascript',
+        adapterID,
         linesStartAt1: true,
         columnsStartAt1: true,
         pathFormat: 'path',
@@ -304,12 +339,7 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
     const getPortValue = (value: unknown): number | undefined =>
       typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-    const type =
-      typeof baseLaunchConfig.type === 'string'
-        ? (baseLaunchConfig.type as string)
-        : typeof a.type === 'string'
-        ? (a.type as string)
-        : 'pwa-node';
+    const type = getJsDebugAdapterId(baseLaunchConfig, a);
 
     const req =
       typeof baseLaunchConfig.request === 'string'
@@ -343,51 +373,59 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
     } else {
       // LAUNCH flow (default for MCP). Use adapter-configured policy; do not add parent attach-by-port afterward
       try {
-        // Dynamic import to avoid circular dependency issues
-        const path = await import('path');
-        if (typeof baseLaunchConfig.program !== 'string' || !baseLaunchConfig.program.length) {
-          baseLaunchConfig.program = scriptPath;
-        }
+        if (isBrowserDebugType(type)) {
+          delete baseLaunchConfig.program;
+          delete baseLaunchConfig.justMyCode;
+          delete baseLaunchConfig.console;
+          delete baseLaunchConfig.outputCapture;
+          delete baseLaunchConfig.smartStep;
+        } else {
+          // Dynamic import to avoid circular dependency issues
+          const path = await import('path');
+          if (typeof baseLaunchConfig.program !== 'string' || !baseLaunchConfig.program.length) {
+            baseLaunchConfig.program = scriptPath;
+          }
 
-        if (
-          (!Array.isArray(baseLaunchConfig.args) || baseLaunchConfig.args.length === 0) &&
-          Array.isArray(scriptArgs) &&
-          scriptArgs.length > 0
-        ) {
-          baseLaunchConfig.args = scriptArgs;
-        }
+          if (
+            (!Array.isArray(baseLaunchConfig.args) || baseLaunchConfig.args.length === 0) &&
+            Array.isArray(scriptArgs) &&
+            scriptArgs.length > 0
+          ) {
+            baseLaunchConfig.args = scriptArgs;
+          }
 
-        if (typeof baseLaunchConfig.cwd !== 'string' || !baseLaunchConfig.cwd.length) {
-          baseLaunchConfig.cwd = scriptPath ? path.dirname(scriptPath) : process.cwd();
-        }
+          if (typeof baseLaunchConfig.cwd !== 'string' || !baseLaunchConfig.cwd.length) {
+            baseLaunchConfig.cwd = scriptPath ? path.dirname(scriptPath) : process.cwd();
+          }
 
-        if (typeof baseLaunchConfig.stopOnEntry !== 'boolean' && typeof a?.stopOnEntry === 'boolean') {
-          baseLaunchConfig.stopOnEntry = a.stopOnEntry;
-        }
+          if (typeof baseLaunchConfig.stopOnEntry !== 'boolean' && typeof a?.stopOnEntry === 'boolean') {
+            baseLaunchConfig.stopOnEntry = a.stopOnEntry;
+          }
 
-        if (typeof baseLaunchConfig.justMyCode !== 'boolean' && typeof a?.justMyCode === 'boolean') {
-          baseLaunchConfig.justMyCode = a.justMyCode;
-        }
+          if (typeof baseLaunchConfig.justMyCode !== 'boolean' && typeof a?.justMyCode === 'boolean') {
+            baseLaunchConfig.justMyCode = a.justMyCode;
+          }
 
-        if (typeof baseLaunchConfig.console !== 'string') {
-          baseLaunchConfig.console = 'internalConsole';
-        }
+          if (typeof baseLaunchConfig.console !== 'string') {
+            baseLaunchConfig.console = 'internalConsole';
+          }
 
-        if (typeof baseLaunchConfig.outputCapture !== 'string') {
-          baseLaunchConfig.outputCapture = 'std';
-        }
+          if (typeof baseLaunchConfig.outputCapture !== 'string') {
+            baseLaunchConfig.outputCapture = 'std';
+          }
 
-        if (typeof baseLaunchConfig.smartStep !== 'boolean') {
-          baseLaunchConfig.smartStep = true;
-        }
+          if (typeof baseLaunchConfig.smartStep !== 'boolean') {
+            baseLaunchConfig.smartStep = true;
+          }
 
-        if (typeof baseLaunchConfig.pauseForSourceMap !== 'boolean') {
-          baseLaunchConfig.pauseForSourceMap = true;
-        }
+          if (typeof baseLaunchConfig.pauseForSourceMap !== 'boolean') {
+            baseLaunchConfig.pauseForSourceMap = true;
+          }
 
-        if (typeof baseLaunchConfig.runtimeExecutable !== 'string') {
-          // Use process.execPath to ensure we use the same Node.js that's running this process
-          baseLaunchConfig.runtimeExecutable = process.execPath;
+          if (typeof baseLaunchConfig.runtimeExecutable !== 'string') {
+            // Use process.execPath to ensure we use the same Node.js that's running this process
+            baseLaunchConfig.runtimeExecutable = process.execPath;
+          }
         }
 
         const finalLaunchArgs: Record<string, unknown> = {
@@ -690,10 +728,7 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
       
       // Normalize adapter ID for initialize
       normalizeAdapterId: (requestedId: string): string => {
-        if (requestedId.toLowerCase() === 'javascript') {
-          return 'pwa-node';
-        }
-        return requestedId;
+        return getJsDebugAdapterId({ type: requestedId });
       },
       
       // Timeouts

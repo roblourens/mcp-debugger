@@ -19,7 +19,9 @@ import {
   type AdapterCommand,
   type AdapterConfig,
   type GenericLaunchConfig,
+  type GenericAttachConfig,
   type LanguageSpecificLaunchConfig,
+  type LanguageSpecificAttachConfig,
   type FeatureRequirement,
   type AdapterCapabilities,
   type AdapterLaunchBarrier
@@ -339,6 +341,11 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
   async transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig> {
     // Base fields and defaults - paths already resolved by server
     const u = (config || {}) as Record<string, unknown>;
+
+    if (this.isPassThroughJsDebugConfig(u)) {
+      return this.transformPassThroughLaunchConfig(u);
+    }
+
     const program = typeof u.program === 'string' ? u.program : '';
     
     // Use cwd as provided (already resolved by server) or derive from program
@@ -559,6 +566,83 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       env: {},
       cwd: process.cwd()
     };
+  }
+
+  supportsAttach(): boolean {
+    return true;
+  }
+
+  transformAttachConfig(config: GenericAttachConfig): LanguageSpecificAttachConfig {
+    const u = (config || {}) as Record<string, unknown>;
+    const result: Record<string, unknown> = {
+      ...u,
+      type: this.normalizeJsDebugType(typeof u.type === 'string' ? u.type : 'pwa-node'),
+      request: 'attach'
+    };
+
+    if (typeof result.address !== 'string') {
+      result.address = typeof u.host === 'string' && u.host.length > 0 ? u.host : '127.0.0.1';
+    }
+
+    if (typeof result.continueOnAttach !== 'boolean') {
+      result.continueOnAttach = true;
+    }
+
+    if (typeof result.attachExistingChildren !== 'boolean') {
+      result.attachExistingChildren = true;
+    }
+
+    return result;
+  }
+
+  getDefaultAttachConfig(): Partial<GenericAttachConfig> {
+    return {
+      request: 'attach',
+      host: '127.0.0.1',
+      timeout: 30000,
+      justMyCode: true
+    };
+  }
+
+  private isPassThroughJsDebugConfig(config: Record<string, unknown>): boolean {
+    const type = typeof config.type === 'string' ? config.type : undefined;
+    if (!type) {
+      return false;
+    }
+
+    return ['chrome', 'pwa-chrome', 'msedge', 'pwa-msedge', 'pwa-editor-browser', 'node', 'pwa-node', 'node-terminal'].includes(type);
+  }
+
+  private normalizeJsDebugType(type: string): string {
+    switch (type.toLowerCase()) {
+      case 'chrome':
+        return 'pwa-chrome';
+      case 'msedge':
+        return 'pwa-msedge';
+      case 'node':
+      case 'javascript':
+        return 'pwa-node';
+      default:
+        return type;
+    }
+  }
+
+  private transformPassThroughLaunchConfig(config: Record<string, unknown>): LanguageSpecificLaunchConfig {
+    const result: Record<string, unknown> = {
+      ...config,
+      type: this.normalizeJsDebugType(config.type as string),
+      request: typeof config.request === 'string' ? config.request : 'launch'
+    };
+
+    if (typeof result.name !== 'string') {
+      result.name = 'Debug JavaScript/TypeScript';
+    }
+
+    if (typeof result.console !== 'string' && result.type === 'node-terminal') {
+      result.console = 'integratedTerminal';
+    }
+
+    return result as LanguageSpecificLaunchConfig;
   }
 
   // ===== DAP Protocol Operations =====

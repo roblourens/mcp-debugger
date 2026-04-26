@@ -2,12 +2,11 @@ import type { AdapterLaunchBarrier, ILogger } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 
 const DEFAULT_TIMEOUT_MS = 5000;
-const ADAPTER_CONNECTED_DELAY_MS = 500;
 
 /**
  * Coordinates js-debug launch readiness by waiting for either a 'stopped' DAP
- * event or the adapter transport connection, mirroring the legacy behavior that
- * lived inside ProxyManager.
+ * event or a browser 'thread: started' event, mirroring the legacy behavior
+ * that lived inside ProxyManager.
  */
 export class JsDebugLaunchBarrier implements AdapterLaunchBarrier {
   readonly awaitResponse = false;
@@ -18,7 +17,6 @@ export class JsDebugLaunchBarrier implements AdapterLaunchBarrier {
   private reject!: (error: Error) => void;
   private readonly promise: Promise<void>;
   private timeoutHandle: NodeJS.Timeout | null = null;
-  private adapterConnectedHandle: NodeJS.Timeout | null = null;
   private settled = false;
 
   constructor(logger?: ILogger, timeoutMs: number = DEFAULT_TIMEOUT_MS) {
@@ -46,31 +44,23 @@ export class JsDebugLaunchBarrier implements AdapterLaunchBarrier {
     );
   }
 
-  onProxyStatus(status: string): void {
-    if (this.settled || status !== 'adapter_connected') {
-      return;
-    }
-
-    if (this.adapterConnectedHandle) {
-      clearTimeout(this.adapterConnectedHandle);
-    }
-
-    this.adapterConnectedHandle = setTimeout(() => {
-      if (this.settled) {
-        return;
-      }
-      this.logger?.info?.(
-        '[JavascriptAdapter] js-debug adapter connected; treating launch as ready'
-      );
-      this.resolveBarrier();
-    }, ADAPTER_CONNECTED_DELAY_MS);
+  onProxyStatus(_status: string): void {
   }
 
-  onDapEvent(event: string, _body: DebugProtocol.Event['body'] | undefined): void {
-    if (this.settled || event !== 'stopped') {
+  onDapEvent(event: string, body: DebugProtocol.Event['body'] | undefined): void {
+    if (this.settled) {
       return;
     }
-    this.logger?.info?.('[JavascriptAdapter] js-debug launch confirmed by stopped event');
+
+    if (event === 'thread' && (body as DebugProtocol.ThreadEvent['body'] | undefined)?.reason !== 'started') {
+      return;
+    }
+
+    if (event !== 'stopped' && event !== 'thread') {
+      return;
+    }
+
+    this.logger?.info?.(`[JavascriptAdapter] js-debug launch confirmed by ${event} event`);
     this.resolveBarrier();
   }
 
@@ -92,10 +82,6 @@ export class JsDebugLaunchBarrier implements AdapterLaunchBarrier {
     if (this.timeoutHandle) {
       clearTimeout(this.timeoutHandle);
       this.timeoutHandle = null;
-    }
-    if (this.adapterConnectedHandle) {
-      clearTimeout(this.adapterConnectedHandle);
-      this.adapterConnectedHandle = null;
     }
   }
 
