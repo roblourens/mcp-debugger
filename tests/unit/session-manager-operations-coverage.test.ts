@@ -1541,6 +1541,47 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(mockProxyManager.sendDapRequest).not.toHaveBeenCalledWith('threads', {});
       expect(mockProxyManager.setCurrentThreadId).not.toHaveBeenCalled();
     });
+
+    it('performs JavaScript attach handshake and leaves running attach sessions running', async () => {
+      mockSession.language = 'javascript';
+      const attachLaunchConfig = { type: 'pwa-node', request: 'attach', host: '127.0.0.1', port: 9229 };
+      vi.spyOn(operations as any, 'startProxyManager').mockImplementation(async () => {
+        mockSession.proxyManager = mockProxyManager;
+        return attachLaunchConfig;
+      });
+
+      const policy = {
+        performHandshake: vi.fn().mockResolvedValue(undefined)
+      };
+      const selectPolicySpy = vi.spyOn(operations as any, 'selectPolicy').mockReturnValue(policy as any);
+
+      try {
+        const result = await operations.attachToProcess('test-session', {
+          port: 9229,
+          host: '127.0.0.1'
+        });
+
+        expect(result.success).toBe(true);
+        expect(result.state).toBe(SessionState.RUNNING);
+        expect(policy.performHandshake).toHaveBeenCalledWith(
+          expect.objectContaining({
+            sessionId: 'test-session',
+            scriptPath: 'attach://remote',
+            launchConfig: attachLaunchConfig,
+            dapLaunchArgs: expect.objectContaining({
+              request: 'attach',
+              __attachMode: true,
+              port: 9229,
+              host: '127.0.0.1'
+            })
+          })
+        );
+        expect(mockProxyManager.sendDapRequest).not.toHaveBeenCalledWith('threads', {});
+        expect(mockProxyManager.setCurrentThreadId).not.toHaveBeenCalled();
+      } finally {
+        selectPolicySpy.mockRestore();
+      }
+    });
   });
 
   describe('Attach Mode Handling', () => {

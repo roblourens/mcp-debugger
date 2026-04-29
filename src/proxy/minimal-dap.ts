@@ -435,10 +435,28 @@ export class MinimalDapClient extends EventEmitter {
         });
       }
     }
-    
+
     // Route debuggee-scoped requests to active child session when present using policy
     const manager = this.childSessionManager;
     const shouldRouteToChild = manager?.shouldRouteToChild(command) ?? false;
+
+    // Track and mirror setBreakpoints to child if/when present using ChildSessionManager
+    if (command === 'setBreakpoints' && manager) {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const a: any = args ?? {};
+        const sp: string | undefined = a?.source?.path;
+        const bps: DebugProtocol.SourceBreakpoint[] | undefined = a?.breakpoints;
+        if (typeof sp === 'string' && Array.isArray(bps)) {
+          const absolutePath = path.isAbsolute(sp) ? sp : path.resolve(sp);
+          // Store breakpoints in ChildSessionManager for mirroring
+          const mirrorToActiveChild = !(shouldRouteToChild && manager.getActiveChild());
+          manager.storeBreakpoints(absolutePath, bps, mirrorToActiveChild);
+        }
+      } catch {
+        // ignore tracking errors
+      }
+    }
 
     if (shouldRouteToChild) {
       const hasActiveChild = manager?.hasActiveChildren?.() ?? false;
@@ -552,24 +570,6 @@ export class MinimalDapClient extends EventEmitter {
       );
     }
     
-    // Track and mirror setBreakpoints to child if/when present using ChildSessionManager
-    if (command === 'setBreakpoints' && this.childSessionManager) {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const a: any = args ?? {};
-        const sp: string | undefined = a?.source?.path;
-        const bps: DebugProtocol.SourceBreakpoint[] | undefined = a?.breakpoints;
-        if (typeof sp === 'string' && Array.isArray(bps)) {
-          const absolutePath = path.isAbsolute(sp) ? sp : path.resolve(sp);
-          // Store breakpoints in ChildSessionManager for mirroring
-          this.childSessionManager.storeBreakpoints(absolutePath, bps);
-        }
-      } catch {
-        // ignore tracking errors
-      }
-    }
-    
-
     const requestSeq = this.nextSeq++;
     
     // Normalize initialize args using policy

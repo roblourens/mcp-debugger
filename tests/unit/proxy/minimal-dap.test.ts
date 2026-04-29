@@ -1014,7 +1014,8 @@ describe('MinimalDapClient', () => {
 
       expect(stubManager.storeBreakpoints).toHaveBeenCalledWith(
         expect.stringContaining('foo.js'),
-        expect.arrayContaining([expect.objectContaining({ line: 10 })])
+        expect.arrayContaining([expect.objectContaining({ line: 10 })]),
+        true
       );
     });
 

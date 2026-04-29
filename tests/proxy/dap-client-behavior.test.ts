@@ -111,6 +111,7 @@ describe('DapClientBehavior', () => {
         expect(behavior.childRoutedCommands?.has('scopes')).toBe(true);
         expect(behavior.childRoutedCommands?.has('variables')).toBe(true);
         expect(behavior.childRoutedCommands?.has('evaluate')).toBe(true);
+        expect(behavior.childRoutedCommands?.has('setBreakpoints')).toBe(true);
       });
       
       it('should not route initialization commands to child', () => {

@@ -96,9 +96,9 @@ describe('JsDebugAdapterPolicy', () => {
 
     const ordered = JsDebugAdapterPolicy.processQueuedCommands(commands);
     expect(ordered.map(cmd => cmd.dapCommand)).toEqual([
+      'launch',
       'setBreakpoints',
       'configurationDone',
-      'launch',
       'evaluate'
     ]);
   });
@@ -143,9 +143,13 @@ describe('JsDebugAdapterPolicy', () => {
 
   describe('performHandshake', () => {
     it('executes launch flow when proxy is running', async () => {
-      vi.useFakeTimers();
       const events = new EventEmitter();
-      const sendDapRequest = vi.fn().mockResolvedValue({});
+      const sendDapRequest = vi.fn().mockImplementation(async (command: string) => {
+        if (command === 'launch') {
+          queueMicrotask(() => events.emit('dap-event', 'initialized'));
+        }
+        return {};
+      });
 
       const proxyManager = Object.assign(events, {
         isRunning: () => true,
@@ -164,14 +168,16 @@ describe('JsDebugAdapterPolicy', () => {
         ])
       };
 
-      const handshakePromise = JsDebugAdapterPolicy.performHandshake(context as any);
-      await Promise.resolve();
-      events.emit('dap-event', { event: 'initialized' });
-      await vi.advanceTimersByTimeAsync(0);
-      await handshakePromise;
-      vi.useRealTimers();
+      await JsDebugAdapterPolicy.performHandshake(context as any);
 
       expect(sendDapRequest).toHaveBeenCalledWith('initialize', expect.any(Object));
+      expect(sendDapRequest.mock.calls.map(([command]) => command)).toEqual([
+        'initialize',
+        'launch',
+        'setExceptionBreakpoints',
+        'setBreakpoints',
+        'configurationDone'
+      ]);
       expect(sendDapRequest).toHaveBeenCalledWith('setExceptionBreakpoints', { filters: [] });
       expect(sendDapRequest).toHaveBeenCalledWith(
         'setBreakpoints',
@@ -185,9 +191,13 @@ describe('JsDebugAdapterPolicy', () => {
     });
 
     it('normalizes legacy Chrome configs for js-debug', async () => {
-      vi.useFakeTimers();
       const events = new EventEmitter();
-      const sendDapRequest = vi.fn().mockResolvedValue({});
+      const sendDapRequest = vi.fn().mockImplementation(async (command: string) => {
+        if (command === 'launch') {
+          queueMicrotask(() => events.emit('dap-event', { event: 'initialized' }));
+        }
+        return {};
+      });
 
       const proxyManager = Object.assign(events, {
         isRunning: () => true,
@@ -209,12 +219,7 @@ describe('JsDebugAdapterPolicy', () => {
         }
       };
 
-      const handshakePromise = JsDebugAdapterPolicy.performHandshake(context);
-      await Promise.resolve();
-      events.emit('dap-event', { event: 'initialized' });
-      await vi.advanceTimersByTimeAsync(0);
-      await handshakePromise;
-      vi.useRealTimers();
+      await JsDebugAdapterPolicy.performHandshake(context);
 
       expect(sendDapRequest).toHaveBeenCalledWith(
         'initialize',
@@ -234,9 +239,16 @@ describe('JsDebugAdapterPolicy', () => {
     });
 
     it('uses attach flow when attach port provided', async () => {
-      vi.useFakeTimers();
       const events = new EventEmitter();
-      const sendDapRequest = vi.fn().mockResolvedValue({});
+      const sendDapRequest = vi.fn().mockImplementation(async (command: string) => {
+        if (command === 'attach') {
+          queueMicrotask(() => events.emit('dap-event', 'initialized'));
+        }
+        if (command === 'threads') {
+          return { body: { threads: [{ id: 0, name: 'Remote Process [0]' }] } };
+        }
+        return {};
+      });
 
       const proxyManager = Object.assign(events, {
         isRunning: () => true,
@@ -253,17 +265,19 @@ describe('JsDebugAdapterPolicy', () => {
         breakpoints: new Map()
       };
 
-      const handshakePromise = JsDebugAdapterPolicy.performHandshake(context as any);
-      await Promise.resolve();
-      events.emit('dap-event', 'initialized');
-      await vi.advanceTimersByTimeAsync(0);
-      await handshakePromise;
-      vi.useRealTimers();
+      await JsDebugAdapterPolicy.performHandshake(context as any);
 
       expect(sendDapRequest).toHaveBeenCalledWith(
         'attach',
         expect.objectContaining({ request: 'attach', port: 9229 })
       );
+      expect(sendDapRequest.mock.calls.map(([command]) => command)).toEqual([
+        'initialize',
+        'attach',
+        'setExceptionBreakpoints',
+        'configurationDone',
+        'threads'
+      ]);
       expect(sendDapRequest.mock.calls.some(([cmd]) => cmd === 'launch')).toBe(false);
     });
   });

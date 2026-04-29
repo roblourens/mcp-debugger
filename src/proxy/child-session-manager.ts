@@ -157,7 +157,7 @@ export class ChildSessionManager extends EventEmitter {
   /**
    * Store breakpoints for mirroring to child sessions
    */
-  storeBreakpoints(sourcePath: string, breakpoints: DebugProtocol.SourceBreakpoint[]): void {
+  storeBreakpoints(sourcePath: string, breakpoints: DebugProtocol.SourceBreakpoint[], mirrorToActiveChild = true): void {
     if (!this.dapBehavior.mirrorBreakpointsToChild) {
       return;
     }
@@ -166,7 +166,7 @@ export class ChildSessionManager extends EventEmitter {
     this.storedBreakpoints.set(absolutePath, breakpoints);
     
     // Mirror to active child if present
-    if (this.activeChild) {
+    if (mirrorToActiveChild && this.activeChild) {
       void this.activeChild.sendRequest('setBreakpoints', {
         source: { path: absolutePath },
         breakpoints

@@ -495,27 +495,8 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       const launchConfigData = await this.startProxyManager(session, scriptPath, scriptArgs, dapLaunchArgs, dryRunSpawn, adapterLaunchConfig);
       this.logger.info(`[SessionManager] ProxyManager started for session ${sessionId}`);
 
-      // Perform language-specific handshake if required
       const policy = this.selectPolicy(session.language);
-      if (policy.performHandshake) {
-        try {
-          await policy.performHandshake({
-            proxyManager: session.proxyManager,
-            sessionId: session.id,
-            dapLaunchArgs,
-            scriptPath,
-            scriptArgs,
-            breakpoints: session.breakpoints,
-            launchConfig: launchConfigData
-          });
-        } catch (handshakeErr) {
-          this.logger.warn(
-            `[SessionManager] Language handshake returned with warning/error: ${
-              handshakeErr instanceof Error ? handshakeErr.message : String(handshakeErr)
-            }`
-          );
-        }
-      }
+      await this.performLanguageHandshake(session, scriptPath, scriptArgs, dapLaunchArgs, launchConfigData);
 
       // Use policy-defined readiness criteria when available.
       const sessionStateAfterHandshake = this._getSessionById(sessionId).state;
@@ -758,6 +739,37 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       }
 
       return { success: false, error: errorMessage, state: session.state, errorType, errorCode };
+    }
+  }
+
+  private async performLanguageHandshake(
+    session: ManagedSession,
+    scriptPath: string,
+    scriptArgs: string[] | undefined,
+    dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined,
+    launchConfig: LanguageSpecificLaunchConfig | undefined
+  ): Promise<void> {
+    const policy = this.selectPolicy(session.language);
+    if (!policy.performHandshake) {
+      return;
+    }
+
+    try {
+      await policy.performHandshake({
+        proxyManager: session.proxyManager,
+        sessionId: session.id,
+        dapLaunchArgs,
+        scriptPath,
+        scriptArgs,
+        breakpoints: session.breakpoints,
+        launchConfig
+      });
+    } catch (handshakeErr) {
+      this.logger.warn(
+        `[SessionManager] Language handshake returned with warning/error: ${
+          handshakeErr instanceof Error ? handshakeErr.message : String(handshakeErr)
+        }`
+      );
     }
   }
 
@@ -1481,7 +1493,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
         __attachMode: true  // Internal flag to signal attach mode
       };
 
-      await this.startProxyManager(
+      const attachLaunchConfig = await this.startProxyManager(
         session,
         placeholderPath,
         undefined,
@@ -1489,10 +1501,20 @@ export abstract class SessionManagerOperations extends SessionManagerData {
         false
       );
 
+      await this.performLanguageHandshake(
+        session,
+        placeholderPath,
+        undefined,
+        attachLaunchArgs as Partial<CustomLaunchRequestArguments>,
+        attachLaunchConfig
+      );
+
       // Set session state based on stopOnEntry
       let finalState = session.state;
 
-      if (attachConfig.stopOnEntry !== false) {
+      const shouldTreatAttachAsPaused = session.language !== 'javascript' && attachConfig.stopOnEntry !== false;
+
+      if (shouldTreatAttachAsPaused) {
         this._updateSessionState(session, SessionState.PAUSED);
         finalState = SessionState.PAUSED;
 

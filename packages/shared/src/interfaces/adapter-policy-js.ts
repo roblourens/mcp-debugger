@@ -258,20 +258,12 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
       );
     }
 
-    // 2) wait for DAP 'initialized'
-    await new Promise<void>((resolve) => {
+    const waitForInitialized = () => new Promise<void>((resolve) => {
       let done = false;
-      const timer = setTimeout(() => {
-        if (done) return;
-        done = true;
-        console.warn(`[JsDebugAdapterPolicy] [JS] Timeout waiting for DAP 'initialized' event`);
-        resolve();
-      }, 10000);
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const onHandler = (event: any) => {
+      const onHandler = (event: unknown) => {
         if (done) return;
         // Handle both event object and string formats
-        const eventName = typeof event === 'string' ? event : event?.event;
+        const eventName = typeof event === 'string' ? event : (event as { event?: unknown })?.event;
         if (eventName === 'initialized') {
           done = true;
           clearTimeout(timer);
@@ -279,59 +271,83 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
           resolve();
         }
       };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        pm.removeListener('dap-event', onHandler);
+        console.warn(`[JsDebugAdapterPolicy] [JS] Timeout waiting for DAP 'initialized' event`);
+        resolve();
+      }, 10000);
       pm.on('dap-event', onHandler);
     });
 
-    // 3) setExceptionBreakpoints + setBreakpoints
-    try {
-      console.info(`[JsDebugAdapterPolicy] [JS] Sending 'setExceptionBreakpoints' []`);
-      await pm.sendDapRequest('setExceptionBreakpoints', { filters: [] });
-    } catch (e) {
-      console.warn(
-        `[JsDebugAdapterPolicy] [JS] 'setExceptionBreakpoints' failed or unsupported: ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-    }
-    
-    try {
-      // Group queued breakpoints by file
-      const grouped: Map<string, Array<{ line: number; condition?: string }>> = new Map();
-      for (const bp of breakpoints.values()) {
-        // Type assertion for bp since it's 'unknown' in the interface
-        const breakpoint = bp as { file: string; line: number; condition?: string };
-        const arr = grouped.get(breakpoint.file) || [];
-        arr.push({ line: breakpoint.line, condition: breakpoint.condition });
-        grouped.set(breakpoint.file, arr);
-      }
-      for (const [file, bps] of grouped) {
-        console.info(
-          `[JsDebugAdapterPolicy] [JS] Sending 'setBreakpoints' for ${file} (${bps.length})`
+    const sendConfiguration = async () => {
+      try {
+        console.info(`[JsDebugAdapterPolicy] [JS] Sending 'setExceptionBreakpoints' []`);
+        await pm.sendDapRequest('setExceptionBreakpoints', { filters: [] });
+      } catch (e) {
+        console.warn(
+          `[JsDebugAdapterPolicy] [JS] 'setExceptionBreakpoints' failed or unsupported: ${
+            e instanceof Error ? e.message : String(e)
+          }`
         );
-        await pm.sendDapRequest('setBreakpoints', {
-          source: { path: file },
-          breakpoints: bps,
-        });
       }
-    } catch (e) {
-      console.warn(
-        `[JsDebugAdapterPolicy] [JS] 'setBreakpoints' failed: ${e instanceof Error ? e.message : String(e)}`
-      );
-    }
 
-    // 4) configurationDone
-    try {
-      console.info(`[JsDebugAdapterPolicy] [JS] Sending 'configurationDone'`);
-      await pm.sendDapRequest('configurationDone', {});
-    } catch (e) {
-      console.warn(
-        `[JsDebugAdapterPolicy] [JS] 'configurationDone' failed or deferred: ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-    }
+      try {
+        // Group queued breakpoints by file
+        const grouped: Map<string, Array<{ line: number; condition?: string }>> = new Map();
+        for (const bp of breakpoints.values()) {
+          // Type assertion for bp since it's 'unknown' in the interface
+          const breakpoint = bp as { file: string; line: number; condition?: string };
+          const arr = grouped.get(breakpoint.file) || [];
+          arr.push({ line: breakpoint.line, condition: breakpoint.condition });
+          grouped.set(breakpoint.file, arr);
+        }
+        for (const [file, bps] of grouped) {
+          console.info(
+            `[JsDebugAdapterPolicy] [JS] Sending 'setBreakpoints' for ${file} (${bps.length})`
+          );
+          await pm.sendDapRequest('setBreakpoints', {
+            source: { path: file },
+            breakpoints: bps,
+          });
+        }
+      } catch (e) {
+        console.warn(
+          `[JsDebugAdapterPolicy] [JS] 'setBreakpoints' failed: ${e instanceof Error ? e.message : String(e)}`
+        );
+      }
 
-    // 5) start debug target (attach if explicit attach+port; else launch using adapter policy)
+      try {
+        console.info(`[JsDebugAdapterPolicy] [JS] Sending 'configurationDone'`);
+        await pm.sendDapRequest('configurationDone', {});
+      } catch (e) {
+        console.warn(
+          `[JsDebugAdapterPolicy] [JS] 'configurationDone' failed or deferred: ${
+            e instanceof Error ? e.message : String(e)
+          }`
+        );
+      }
+    };
+
+    const waitForThreads = async () => {
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        try {
+          const response = await pm.sendDapRequest('threads', {});
+          const threads = (response as { body?: { threads?: unknown } } | undefined)?.body?.threads;
+          if (Array.isArray(threads) && threads.length > 0) {
+            return;
+          }
+        } catch {
+          // Keep polling until the child session is adopted and routeable.
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      console.warn(`[JsDebugAdapterPolicy] [JS] Timeout waiting for attach threads`);
+    };
+
+    // 3) start debug target (attach if explicit attach+port; else launch using adapter policy)
     const a = (dapLaunchArgs || {}) as Record<string, unknown>;
     const baseLaunchConfig: Record<string, unknown> = launchConfig ? { ...launchConfig } : {};
     const baseRecord = baseLaunchConfig as Record<string, unknown>;
@@ -356,22 +372,43 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
 
     if (req === 'attach' && typeof attachPort === 'number' && attachPort > 0) {
       // Explicit ATTACH flow (single parent session); avoid DI ambiguity
+      const initializedPromise = waitForInitialized();
+      let attachPromise: Promise<unknown> | undefined;
       try {
-        console.info(`[JsDebugAdapterPolicy] [JS] Sending 'attach' to ${attachPort} (address=127.0.0.1)`);
-        await pm.sendDapRequest('attach', {
+        const address =
+          typeof baseRecord.address === 'string'
+            ? baseRecord.address
+            : typeof baseRecord.host === 'string'
+            ? baseRecord.host
+            : typeof a.address === 'string'
+            ? a.address
+            : typeof a.host === 'string'
+            ? a.host
+            : '127.0.0.1';
+        console.info(`[JsDebugAdapterPolicy] [JS] Sending 'attach' to ${attachPort} (address=${address})`);
+        attachPromise = pm.sendDapRequest('attach', {
           type,
           request: 'attach',
-          address: '127.0.0.1',
+          address,
           port: attachPort,
           continueOnAttach: true,
           attachExistingChildren: true,
           attachSimplePort: attachPort
+        }).catch((e: unknown) => {
+          console.warn(`[JsDebugAdapterPolicy] [JS] 'attach' failed: ${e instanceof Error ? e.message : String(e)}`);
         });
       } catch (e) {
         console.warn(`[JsDebugAdapterPolicy] [JS] 'attach' failed: ${e instanceof Error ? e.message : String(e)}`);
       }
+
+      await initializedPromise;
+      await sendConfiguration();
+      await attachPromise;
+      await waitForThreads();
     } else {
       // LAUNCH flow (default for MCP). Use adapter-configured policy; do not add parent attach-by-port afterward
+      const initializedPromise = waitForInitialized();
+      let launchPromise: Promise<unknown> | undefined;
       try {
         if (isBrowserDebugType(type)) {
           delete baseLaunchConfig.program;
@@ -463,10 +500,16 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
         console.info(
           `[JsDebugAdapterPolicy] [JS] Sending 'launch' for program='${finalLaunchArgs.program}' cwd='${finalLaunchArgs.cwd}'`
         );
-        await pm.sendDapRequest('launch', finalLaunchArgs);
+        launchPromise = pm.sendDapRequest('launch', finalLaunchArgs).catch((e: unknown) => {
+          console.warn(`[JsDebugAdapterPolicy] [JS] 'launch' failed: ${e instanceof Error ? e.message : String(e)}`);
+        });
       } catch (e) {
         console.warn(`[JsDebugAdapterPolicy] [JS] 'launch' failed: ${e instanceof Error ? e.message : String(e)}`);
       }
+
+      await initializedPromise;
+      await sendConfiguration();
+      await launchPromise;
     }
 
     // Multi-session architecture handles everything from here
@@ -516,15 +559,6 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
       };
     }
     
-    // If launch/attach arrives before configurationDone, ensure strict ordering
-    if ((command === 'launch' || command === 'attach') && !jsState.configurationDone) {
-      return {
-        shouldQueue: true,
-        shouldDefer: true, // Signal that we need to inject configurationDone first
-        reason: `JS: deferring '${command}' until configurationDone (strict order)`
-      };
-    }
-    
     // Command can proceed normally
     return { shouldQueue: false, shouldDefer: false };
   },
@@ -557,8 +591,8 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
       p.dapCommand !== 'attach'
     );
     
-    // JS (js-debug) strict order: configs -> configurationDone -> starts -> others
-    return [...configs, ...configDone, ...launches, ...others];
+    // JS (js-debug) order: start request first, then configuration requests after 'initialized'.
+    return [...launches, ...configs, ...configDone, ...others];
   },
 
   /**
@@ -709,6 +743,7 @@ export const JsDebugAdapterPolicy: AdapterPolicy = {
         'evaluate',
         'loadedSources',
         'source',
+        'setBreakpoints',
         'setVariable',
         'setExpression',
         'restart',
